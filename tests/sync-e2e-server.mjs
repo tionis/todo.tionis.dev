@@ -3,8 +3,8 @@
 import http from "node:http";
 import { addSession, addUser, startTestServer } from "../backend/test-support.mjs";
 
-// A stand-in for the chat model (port 4175): it picks the option named "Modellziel" with 95 %,
-// otherwise the first with 30 %, and GET /last shows the last request it got.
+// A stand-in for the decision model (port 4175): it picks the category named "Modellziel" with
+// 95 %, otherwise the first with 30 %, and GET /last shows the last request it got.
 let lastModelRequest = null;
 const model = http.createServer(async (request, response) => {
   if (request.method === "GET" && request.url === "/last") {
@@ -14,19 +14,19 @@ const model = http.createServer(async (request, response) => {
   let text = "";
   for await (const chunk of request) text += chunk;
   lastModelRequest = JSON.parse(text);
-  const options = lastModelRequest.messages[1].content.split("\n").filter((line) => /^[A-Z]\) /.test(line));
-  const target = options.find((line) => line.includes('"Modellziel"'));
-  const letter = (target ?? options[0]).charAt(0);
-  const logprob = Math.log(target ? 0.95 : 0.3);
+  const keys = Object.keys(lastModelRequest.questions.category.criteria);
+  const target = keys.find((key) => key === "Modellziel");
+  const choice = target ?? keys[0];
+  const confidence = target ? 0.95 : 0.3;
   response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
-    choices: [{ message: { content: letter }, logprobs: { content: [{ token: letter, logprob, top_logprobs: [{ token: letter, logprob }] }] } }],
+    answers: { category: { type: "choice", choice, confidence } },
   }));
 });
 await new Promise((resolve) => model.listen(4175, "127.0.0.1", resolve));
 
 const server = await startTestServer({
   port: 4174,
-  env: { CLASSIFIER_MODEL_BASE_URL: "http://127.0.0.1:4175/v1", CLASSIFIER_MODEL_API_KEY: "e2e", CLASSIFIER_MODEL: "e2e/model" },
+  env: { CLASSIFIER_MODEL_BASE_URL: "http://127.0.0.1:4175/api/alpha/decisions", CLASSIFIER_MODEL_API_KEY: "e2e", CLASSIFIER_MODEL: "e2e/model" },
   staticDir: new URL("../out", import.meta.url).pathname,
   seed(database) {
     addUser(database, "alice", { username: "alice", name: "Alice" });

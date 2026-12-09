@@ -1,7 +1,12 @@
-// Sorting a new item with a chat model: the list's categories become lettered options, and the
-// first answer token's log probabilities give a probability per option. The backend builds the
-// request from options the browser sends (`backend/routes-classifier.mjs`), and the offline
-// evaluation uses the same code (`lib/classifier-eval-models.ts`), so it measures what runs.
+// Sorting a new item with a model, in one of two ways:
+// - a decision model (the default: TypeSafe Jev through OpenRouter's Decisions API): one
+//   `choice` question whose criteria are the list's categories; the answer carries a
+//   probability per category;
+// - a chat model: the categories become lettered options, and the first answer token's log
+//   probabilities give a probability per option.
+// The backend builds the request from options the browser sends (`backend/routes-classifier.mjs`),
+// and the offline evaluation uses the same code (`lib/classifier-eval.ts`,
+// `lib/classifier-eval-models.ts`), so it measures what runs.
 //
 // An option: { id, name, parent?, keywords?, examples? } — the category's own name, its parent
 // path ("EDEKA" or "ALDI/Kühlregal"), its classifier keywords and items sorted there before.
@@ -73,6 +78,62 @@ export function buildChoiceRequest({ model, item, options, instructions }) {
       ],
     },
   };
+}
+
+/** The decision question's instructions: the shared ones, then the list's steering text if any. */
+export function decisionInstructions(instructions) {
+  const steering = typeof instructions === "string" ? instructions.trim() : "";
+  return steering ? `${MODEL_CLASSIFIER_INSTRUCTIONS}\n\nHow this household sorts:\n${steering}` : MODEL_CLASSIFIER_INSTRUCTIONS;
+}
+
+/** Readable, unique answer keys for the options ("EDEKA / Obst"), mapped to option ids. */
+export function decisionOptionKeys(options) {
+  const keys = new Map();
+  for (const option of options.slice(0, MODEL_CLASSIFIER_LIMITS.options)) {
+    const path = [...(option.parent ? option.parent.split("/") : []), option.name].map((part) => part.trim()).filter(Boolean);
+    const base = path.join(" / ") || option.id;
+    let key = base;
+    for (let index = 2; keys.has(key); index += 1) key = `${base} (${index})`;
+    keys.set(key, option.id);
+  }
+  return keys;
+}
+
+/** The Decisions API request: the item as state, one choice question with a criterion per option. */
+export function buildDecisionRequest({ model, item, options, instructions }) {
+  const keys = decisionOptionKeys(options);
+  const byId = new Map(options.map((option) => [option.id, option]));
+  const criteria = Object.fromEntries([...keys].map(([key, id]) => [key, describeOption(byId.get(id))]));
+  return {
+    keys,
+    body: {
+      model,
+      state: { item },
+      questions: { category: { type: "choice", instructions: decisionInstructions(instructions), criteria } },
+    },
+  };
+}
+
+/**
+ * Probability per answer key from a Decisions API response, renormalised over the known keys;
+ * only the winner's confidence if no probabilities came back; null for a refusal or no answer.
+ */
+export function decisionProbabilities(response, keys) {
+  const answer = response?.answers?.category;
+  if (!answer || typeof answer !== "object") return null;
+  const probabilities = new Map();
+  for (const [key, value] of Object.entries(answer.probabilities ?? {})) {
+    if (keys.has(key) && typeof value === "number" && value > 0) probabilities.set(key, value);
+  }
+  const total = [...probabilities.values()].reduce((sum, value) => sum + value, 0);
+  if (total > 0) {
+    for (const [key, value] of probabilities) probabilities.set(key, value / total);
+    return probabilities;
+  }
+  if (typeof answer.choice === "string" && keys.has(answer.choice) && typeof answer.confidence === "number") {
+    return new Map([[answer.choice, Math.min(Math.max(answer.confidence, 0), 1)]]);
+  }
+  return null;
 }
 
 /** Probability per option letter from the first token's alternatives, renormalised; null without logprobs. */

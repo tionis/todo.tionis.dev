@@ -6,16 +6,18 @@ import {
   MODEL_CLASSIFIER_THRESHOLDS,
   answerLetter,
   buildChoiceRequest,
+  buildDecisionRequest,
+  decisionProbabilities,
   invalidClassifyRequest,
   letterProbabilities,
 } from "../shared/model-classifier.mjs";
 
 export const MODEL_CACHE_TTL_MS = 30 * 86_400_000;
 
-// Sorting a new item with a chat model (POST /api/lists/:id/classify). The browser sends the
-// item and the list's categories as options (it has the document); the server adds the list's
-// steering text, asks the model configured by CLASSIFIER_MODEL_* and answers with a probability
-// per category. Answers are cached by request, so a repeated item costs nothing; failures
+// Sorting a new item with a model (POST /api/lists/:id/classify). The browser sends the item and
+// the list's categories as options (it has the document); the server adds the list's steering
+// text, asks the model configured by CLASSIFIER_MODEL_* (a decision model by default, or a chat
+// model) and answers with a probability per category. Answers are cached by request, so a repeated item costs nothing; failures
 // answer 503 and the browser falls back to its local classifier.
 // A handler answers the request and returns, or returns NOT_HANDLED so the next group can try.
 export function createRoutesClassifier(ctx) {
@@ -24,8 +26,26 @@ export function createRoutesClassifier(ctx) {
   // Each request may cost money: a person adds a few items a minute, not hundreds.
   const allowRequest = createFixedWindowRateLimiter({ limit: 60, windowMs: 60_000 });
 
+  // Both kinds give answer keys (option letters or readable category paths) mapped to option ids.
+  function buildRequest(options) {
+    if (model?.kind === "chat") {
+      const { letters, body } = buildChoiceRequest({ model: model.model, ...options });
+      return { keys: letters, body };
+    }
+    return buildDecisionRequest({ model: model.model, ...options });
+  }
+
+  /** Probability per answer key; a chat answer without log probabilities may only be suggested. */
+  function probabilitiesFrom(answer, keys) {
+    if (model.kind !== "chat") return decisionProbabilities(answer, keys);
+    const probabilities = letterProbabilities(answer, keys);
+    if (probabilities) return probabilities;
+    const letter = answerLetter(answer, keys);
+    return letter ? new Map([[letter, MODEL_CLASSIFIER_THRESHOLDS.suggest]]) : null;
+  }
+
   async function askModel(body) {
-    const response = await fetch(`${model.baseUrl}/chat/completions`, {
+    const response = await fetch(model.endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...(model.apiKey ? { Authorization: `Bearer ${model.apiKey}` } : {}) },
       body: JSON.stringify(body),
@@ -48,18 +68,17 @@ export function createRoutesClassifier(ctx) {
     const body = await readJson(request, 64_000);
     const invalid = invalidClassifyRequest(body);
     if (invalid) return fail(response, 400, invalid);
-    const { letters, body: modelRequest } = buildChoiceRequest({
-      model: model.model,
+    const { keys, body: modelRequest } = buildRequest({
       item: body.item.trim(),
       options: body.options,
       instructions: row.classifier_instructions || "",
     });
-    // The request names no ids, only descriptions: the cache holds letters, mapped per request.
+    // The request names no ids, only descriptions: the cache holds answer keys, mapped per request.
     const key = crypto.createHash("sha256").update(JSON.stringify(modelRequest)).digest("hex");
     const cached = database.prepare("SELECT probabilities FROM model_classifier_cache WHERE key = ? AND created_at > ?")
       .get(key, Date.now() - MODEL_CACHE_TTL_MS);
-    let byLetter = cached ? JSON.parse(cached.probabilities) : null;
-    if (!byLetter) {
+    let byKey = cached ? JSON.parse(cached.probabilities) : null;
+    if (!byKey) {
       // Only requests that reach the model count: a cached answer costs nothing.
       if (!allowRequest(user.id)) {
         response.setHeader("Retry-After", "60");
@@ -72,17 +91,15 @@ export function createRoutesClassifier(ctx) {
         console.warn(`Model classifier failed: ${error.message}`);
         return fail(response, 503, "The model could not be reached");
       }
-      const probabilities = letterProbabilities(answer, letters);
-      const letter = probabilities ? null : answerLetter(answer, letters);
-      if (!probabilities && !letter) return fail(response, 503, "The model gave no usable answer");
-      // Without log probabilities only the answer is known: it may be suggested, never auto-sorted.
-      byLetter = probabilities ? Object.fromEntries(probabilities) : { [letter]: MODEL_CLASSIFIER_THRESHOLDS.suggest };
+      const probabilities = probabilitiesFrom(answer, keys);
+      if (!probabilities) return fail(response, 503, "The model gave no usable answer");
+      byKey = Object.fromEntries(probabilities);
       database.prepare("INSERT OR REPLACE INTO model_classifier_cache (key, probabilities, created_at) VALUES (?, ?, ?)")
-        .run(key, JSON.stringify(byLetter), Date.now());
+        .run(key, JSON.stringify(byKey), Date.now());
     }
-    const probabilities = Object.fromEntries(Object.entries(byLetter)
-      .filter(([letter]) => letters.has(letter))
-      .map(([letter, value]) => [letters.get(letter), value])
+    const probabilities = Object.fromEntries(Object.entries(byKey)
+      .filter(([answerKey]) => keys.has(answerKey))
+      .map(([answerKey, value]) => [keys.get(answerKey), value])
       .sort((a, b) => b[1] - a[1]));
     json(response, 200, { probabilities, model: model.model, cached: !!cached });
   };

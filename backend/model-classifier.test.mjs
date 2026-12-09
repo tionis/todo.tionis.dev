@@ -1,29 +1,47 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import { after, before, describe, test } from "node:test";
-import { buildChoiceRequest, invalidClassifyRequest, letterProbabilities } from "../shared/model-classifier.mjs";
+import {
+  buildChoiceRequest,
+  buildDecisionRequest,
+  decisionProbabilities,
+  invalidClassifyRequest,
+  letterProbabilities,
+} from "../shared/model-classifier.mjs";
 import { addSession, addUser, freePort, startTestServer } from "./test-support.mjs";
 
-// A stand-in for OpenRouter: answers every chat completion with log probabilities that favour
-// the letter `answer`, and records what it was asked.
+// A stand-in for OpenRouter. Decisions requests get a choice answer with a probability per
+// category that favours `state.decision`; chat completions get log probabilities that favour
+// the letter `state.letter`. It records what it was asked.
 function startModelServer() {
   const calls = [];
-  const state = { answer: "B", status: 200, logprobs: true };
+  const state = { decision: "EDEKA / Obst", letter: "B", status: 200, probabilities: true, logprobs: true };
   const server = http.createServer(async (request, response) => {
     let text = "";
     for await (const chunk of request) text += chunk;
-    calls.push({ url: request.url, headers: request.headers, body: JSON.parse(text) });
+    const body = JSON.parse(text);
+    calls.push({ url: request.url, headers: request.headers, body });
     if (state.status !== 200) {
       response.writeHead(state.status).end();
       return;
     }
-    const top = [{ token: state.answer, logprob: Math.log(0.9) }, { token: "A", logprob: Math.log(0.1) }]
-      .filter((entry, index, all) => all.findIndex((other) => other.token === entry.token) === index);
-    response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
-      choices: [{
-        message: { content: state.answer },
-        logprobs: state.logprobs ? { content: [{ token: state.answer, logprob: Math.log(0.9), top_logprobs: top }] } : null,
-      }],
+    response.writeHead(200, { "Content-Type": "application/json" });
+    if (request.url.endsWith("/chat/completions")) {
+      const top = [{ token: state.letter, logprob: Math.log(0.9) }, { token: "A", logprob: Math.log(0.1) }]
+        .filter((entry, index, all) => all.findIndex((other) => other.token === entry.token) === index);
+      response.end(JSON.stringify({
+        choices: [{
+          message: { content: state.letter },
+          logprobs: state.logprobs ? { content: [{ token: state.letter, logprob: Math.log(0.9), top_logprobs: top }] } : null,
+        }],
+      }));
+      return;
+    }
+    const keys = Object.keys(body.questions.category.criteria);
+    const probabilities = Object.fromEntries(keys.map((key) => [key, key === state.decision ? 0.9 : 0.1 / (keys.length - 1)]));
+    response.end(JSON.stringify({
+      answers: { category: { type: "choice", choice: state.decision, confidence: 0.9, ...(state.probabilities ? { probabilities } : {}) } },
+      usage: { cost: 0.00005 },
     }));
   });
   return { server, calls, state };
@@ -36,7 +54,34 @@ const options = [
 ];
 
 describe("the classify request", () => {
-  test("puts the options first, the item last and the household's rules into the system prompt", () => {
+  test("a decision request asks one choice question with a readable criterion per category", () => {
+    const { keys, body } = buildDecisionRequest({ model: "m", item: "Gouda", options, instructions: " Käse kommt ins Kühlregal. " });
+    assert.deepEqual([...keys], [["ALDI / Kühlregal", "kuehl"], ["EDEKA / Obst", "obst"], ["Drogerie", "drogerie"]]);
+    assert.equal(body.model, "m");
+    assert.deepEqual(body.state, { item: "Gouda" });
+    const question = body.questions.category;
+    assert.equal(question.type, "choice");
+    assert.match(question.instructions, /shopping list[\s\S]*\n\nHow this household sorts:\nKäse kommt ins Kühlregal\.$/);
+    assert.deepEqual(question.criteria, {
+      "ALDI / Kühlregal": 'Section "Kühlregal"; in "ALDI"; typical items: Milch; sorted here before: schinken',
+      "EDEKA / Obst": 'Section "Obst"; in "EDEKA"',
+      Drogerie: 'Section "Drogerie"',
+    });
+    const twins = buildDecisionRequest({ model: "m", item: "x", options: [{ id: "a", name: "Obst" }, { id: "b", name: "Obst" }] });
+    assert.deepEqual([...twins.keys.keys()], ["Obst", "Obst (2)"]);
+  });
+
+  test("decision probabilities keep known categories, fall back to the winner's confidence, and refuse nothing else", () => {
+    const keys = new Map([["A", "a"], ["B", "b"]]);
+    const result = decisionProbabilities({ answers: { category: { choice: "A", probabilities: { A: 0.6, B: 0.2, Z: 0.2 } } } }, keys);
+    assert.ok(Math.abs(result.get("A") - 0.75) < 1e-9);
+    assert.deepEqual([...decisionProbabilities({ answers: { category: { choice: "B", confidence: 0.7 } } }, keys)], [["B", 0.7]]);
+    assert.equal(decisionProbabilities({ answers: { category: { type: "refusal" } } }, keys), null);
+    assert.equal(decisionProbabilities({ answers: { category: { choice: "Z", confidence: 0.9 } } }, keys), null);
+    assert.equal(decisionProbabilities({}, keys), null);
+  });
+
+  test("a chat request puts the options first, the item last and the household's rules into the system prompt", () => {
     const { letters, body } = buildChoiceRequest({ model: "m", item: "Gouda", options, instructions: " Käse kommt ins Kühlregal. " });
     assert.deepEqual([...letters], [["A", "kuehl"], ["B", "obst"], ["C", "drogerie"]]);
     assert.match(body.messages[0].content, /How this household sorts:\nKäse kommt ins Kühlregal\.\n\nAnswer with the letter/);
@@ -71,26 +116,31 @@ describe("the classify request", () => {
   });
 });
 
-describe("POST /api/lists/:id/classify", () => {
+async function startWithModel(model, env) {
+  const modelPort = await freePort();
+  await new Promise((resolve) => model.server.listen(modelPort, "127.0.0.1", resolve));
+  const server = await startTestServer({
+    env: { CLASSIFIER_MODEL_API_KEY: "test-key", CLASSIFIER_MODEL: "test/model", ...env(modelPort) },
+    seed(database) {
+      for (const id of ["owner", "bob"]) {
+        addUser(database, id);
+        addSession(database, id, `${id}-session`);
+      }
+    },
+  });
+  const created = await server.api("owner-session", "POST", "/api/lists", { name: "Einkauf", slug: "einkauf" });
+  return { server, listId: created.json.list.id, created };
+}
+
+describe("POST /api/lists/:id/classify with a decision model (the default)", () => {
   let model;
   let server;
   let listId;
 
   before(async () => {
     model = startModelServer();
-    const modelPort = await freePort();
-    await new Promise((resolve) => model.server.listen(modelPort, "127.0.0.1", resolve));
-    server = await startTestServer({
-      env: { CLASSIFIER_MODEL_BASE_URL: `http://127.0.0.1:${modelPort}/v1`, CLASSIFIER_MODEL_API_KEY: "test-key", CLASSIFIER_MODEL: "test/model" },
-      seed(database) {
-        for (const id of ["owner", "bob"]) {
-          addUser(database, id);
-          addSession(database, id, `${id}-session`);
-        }
-      },
-    });
-    const created = await server.api("owner-session", "POST", "/api/lists", { name: "Einkauf", slug: "einkauf" });
-    listId = created.json.list.id;
+    let created;
+    ({ server, listId, created } = await startWithModel(model, (port) => ({ CLASSIFIER_MODEL_BASE_URL: `http://127.0.0.1:${port}/api/alpha/decisions` })));
     assert.equal(created.json.list.classifierModel, false);
     assert.equal(created.json.list.classifierModelAvailable, true);
   });
@@ -116,16 +166,17 @@ describe("POST /api/lists/:id/classify", () => {
   test("answers with a probability per category and caches the model's answer", async () => {
     const first = await server.api("owner-session", "POST", `/api/lists/${listId}/classify`, { item: "Äpfel", options });
     assert.equal(first.status, 200);
-    assert.deepEqual(Object.keys(first.json.probabilities), ["obst", "kuehl"]);
+    assert.deepEqual(Object.keys(first.json.probabilities), ["obst", "kuehl", "drogerie"]);
     assert.ok(Math.abs(first.json.probabilities.obst - 0.9) < 1e-9);
+    assert.equal(first.json.model, "test/model");
     assert.equal(first.json.cached, false);
     assert.equal(model.calls.length, 1);
     const [call] = model.calls;
-    assert.equal(call.url, "/v1/chat/completions");
+    assert.equal(call.url, "/api/alpha/decisions");
     assert.equal(call.headers.authorization, "Bearer test-key");
     assert.equal(call.body.model, "test/model");
-    assert.match(call.body.messages[0].content, /Käse kommt ins Kühlregal\./);
-    assert.match(call.body.messages[1].content, /\n\nItem: Äpfel$/);
+    assert.deepEqual(call.body.state, { item: "Äpfel" });
+    assert.match(call.body.questions.category.instructions, /Käse kommt ins Kühlregal\.$/);
 
     const again = await server.api("owner-session", "POST", `/api/lists/${listId}/classify`, { item: "Äpfel", options });
     assert.equal(again.json.cached, true);
@@ -133,20 +184,26 @@ describe("POST /api/lists/:id/classify", () => {
     assert.equal(model.calls.length, 1);
   });
 
-  test("an answer without log probabilities is only good enough for a suggestion", async () => {
-    model.state.logprobs = false;
-    model.state.answer = "C";
+  test("an answer with only the winner's confidence still counts", async () => {
+    model.state.probabilities = false;
+    model.state.decision = "Drogerie";
     const result = await server.api("owner-session", "POST", `/api/lists/${listId}/classify`, { item: "Zahnpasta", options });
-    model.state.logprobs = true;
-    model.state.answer = "B";
-    assert.deepEqual(result.json.probabilities, { drogerie: 0.5 });
+    model.state.probabilities = true;
+    model.state.decision = "EDEKA / Obst";
+    assert.deepEqual(result.json.probabilities, { drogerie: 0.9 });
   });
 
-  test("a failing model answers 503 so the browser falls back to its own classifier", async () => {
+  test("a failing model or an answer naming no category answers 503 so the browser falls back to its own classifier", async () => {
     model.state.status = 500;
-    const result = await server.api("owner-session", "POST", `/api/lists/${listId}/classify`, { item: "Brot", options });
+    const failed = await server.api("owner-session", "POST", `/api/lists/${listId}/classify`, { item: "Brot", options });
     model.state.status = 200;
-    assert.equal(result.status, 503);
+    assert.equal(failed.status, 503);
+    model.state.probabilities = false;
+    model.state.decision = "Elsewhere";
+    const unknown = await server.api("owner-session", "POST", `/api/lists/${listId}/classify`, { item: "Kerzen", options });
+    model.state.probabilities = true;
+    model.state.decision = "EDEKA / Obst";
+    assert.equal(unknown.status, 503);
   });
 
   test("needs a signed-in person who may write to the list, and valid options", async () => {
@@ -155,6 +212,43 @@ describe("POST /api/lists/:id/classify", () => {
     assert.equal((await server.api("owner-session", "POST", `/api/lists/${listId}/classify`, { item: "Milch", options: [] })).status, 400);
     assert.equal((await server.api("owner-session", "POST", `/api/lists/${listId}/classify`, { item: "Milch", options },
       { Origin: "https://elsewhere.example" })).status, 403);
+  });
+});
+
+describe("POST /api/lists/:id/classify with a chat model (CLASSIFIER_MODEL_KIND=chat)", () => {
+  let model;
+  let server;
+  let listId;
+
+  before(async () => {
+    model = startModelServer();
+    ({ server, listId } = await startWithModel(model, (port) => ({
+      CLASSIFIER_MODEL_KIND: "chat", CLASSIFIER_MODEL_BASE_URL: `http://127.0.0.1:${port}/v1`,
+    })));
+    assert.equal((await server.api("owner-session", "PATCH", `/api/lists/${listId}`, { classifierModel: true })).status, 200);
+  });
+
+  after(async () => {
+    await server?.stop();
+    await new Promise((resolve) => model?.server.close(resolve));
+  });
+
+  test("asks the chat completions API and reads the letter probabilities", async () => {
+    const result = await server.api("owner-session", "POST", `/api/lists/${listId}/classify`, { item: "Äpfel", options });
+    assert.equal(result.status, 200);
+    assert.deepEqual(Object.keys(result.json.probabilities), ["obst", "kuehl"]);
+    assert.ok(Math.abs(result.json.probabilities.obst - 0.9) < 1e-9);
+    assert.equal(model.calls[0].url, "/v1/chat/completions");
+    assert.match(model.calls[0].body.messages[1].content, /\n\nItem: Äpfel$/);
+  });
+
+  test("an answer without log probabilities is only good enough for a suggestion", async () => {
+    model.state.logprobs = false;
+    model.state.letter = "C";
+    const result = await server.api("owner-session", "POST", `/api/lists/${listId}/classify`, { item: "Zahnpasta", options });
+    model.state.logprobs = true;
+    model.state.letter = "B";
+    assert.deepEqual(result.json.probabilities, { drogerie: 0.5 });
   });
 });
 

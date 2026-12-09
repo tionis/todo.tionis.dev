@@ -172,7 +172,7 @@ See [backend/.env.example](backend/.env.example) for optional settings.
 
 ## Sorting with a language model
 
-Optionally, new items can be sorted by a chat model instead of the local classifier. It is
+Optionally, new items can be sorted by a model instead of the local classifier. It is
 off unless the server has `CLASSIFIER_MODEL_API_KEY` (or `OPENROUTER_API_KEY`) or a
 `CLASSIFIER_MODEL_BASE_URL`, **and** the list owner turns on **List Settings → Classifier →
 Sort with a language model**. The owner can add a few lines on how the list is sorted
@@ -181,9 +181,12 @@ instructions.
 
 The browser describes the categories (name, parent path, keyword hints, recently sorted items)
 and sends them with the new item to `POST /api/lists/:id/classify`; the server adds the steering
-text, asks the model for one letter with log probabilities (`shared/model-classifier.mjs`, the
-same request the evaluation scores) and answers with a probability per category: 80 % or more
-sorts, 50 % or more is a suggestion. **Item texts, category names and recent items are sent to
+text and asks the model (`shared/model-classifier.mjs`, the same request the evaluation scores).
+By default that is a decision model, TypeSafe's Jev through OpenRouter's Decisions API: one
+`choice` question whose criteria are the categories, answered with a probability per category.
+With `CLASSIFIER_MODEL_KIND=chat` it is a chat model asked for one letter with log
+probabilities instead. Either way the server answers with a probability per category: 80 % or
+more sorts, 50 % or more is a suggestion. **Item texts, category names and recent items are sent to
 the configured model provider.** Answers are cached in SQLite for 30 days by request, requests
 that reach the model are limited to 60 per person per minute, and offline, after an error or
 after five seconds the local classifier sorts as before.
@@ -191,13 +194,16 @@ after five seconds the local classifier sorts as before.
 | Variable | Purpose |
 | --- | --- |
 | `CLASSIFIER_MODEL_API_KEY` | API key for the model server; falls back to `OPENROUTER_API_KEY` |
-| `CLASSIFIER_MODEL_BASE_URL` | OpenAI-compatible API base; defaults to `https://openrouter.ai/api/v1` (e.g. `http://localhost:8080/v1` for llama.cpp) |
-| `CLASSIFIER_MODEL` | Model name; defaults to `openai/gpt-4o-mini`, whose OpenRouter provider returns log probabilities |
+| `CLASSIFIER_MODEL_KIND` | `decision` (default) or `chat` |
+| `CLASSIFIER_MODEL_BASE_URL` | `decision`: the Decisions endpoint, default `https://openrouter.ai/api/alpha/decisions`; `chat`: the OpenAI-compatible API base, default `https://openrouter.ai/api/v1` (e.g. `http://localhost:8080/v1` for llama.cpp) |
+| `CLASSIFIER_MODEL` | Model name; defaults to `typesafe/jev-1.14` (`decision`) or `openai/gpt-4o-mini` (`chat`, whose OpenRouter provider returns log probabilities) |
 | `CLASSIFIER_MODEL_TIMEOUT_MS` | How long the server waits for the model; defaults to `8000` |
 
-On the household's list (November 2026) the steered `gpt-4o-mini` was right 93.6 % of the time
-against 89.0 % for the local classifier, and on items never seen before 15 of 16 against 7;
-small local models were much worse (see "Classifier evaluation"). A model without log
+On the household's list (November/December 2026), with steering text, `gpt-4o-mini` was right
+93.6 % of the time and Jev 92.7 %, against 89.0 % for the local classifier; on items never seen
+before both got 15 of 16, the local classifier 7. At 80 % Jev auto-sorted fewer items (171
+against 201) but made fewer mistakes doing so (6 against 13), at about a third of the cost.
+Small local models were much worse (see "Classifier evaluation"). A chat model without log
 probabilities only ever suggests.
 
 ## Moving from the previous service

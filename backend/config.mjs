@@ -26,15 +26,25 @@ export function loadConfig() {
     throw new Error("SCIM_TOKEN must be at least 32 bytes");
   }
 
-  // Sorting new items with a chat model (OpenAI-compatible, OpenRouter by default). Off unless
-  // an API key or a base URL (e.g. a local llama.cpp server) is configured; lists opt in too.
+  // Sorting new items with a model (OpenRouter by default). Off unless an API key or a base URL
+  // (e.g. a local llama.cpp server) is configured; lists opt in too.
   const modelBaseUrl = process.env.CLASSIFIER_MODEL_BASE_URL || "";
   const modelApiKey = process.env.CLASSIFIER_MODEL_API_KEY || process.env.OPENROUTER_API_KEY || "";
+  // "decision": a decision model through a Decisions API (default: TypeSafe Jev on OpenRouter);
+  // "chat": a chat model through an OpenAI-compatible API, with log probabilities.
+  const modelKind = process.env.CLASSIFIER_MODEL_KIND || "decision";
+  if (!["decision", "chat"].includes(modelKind)) throw new Error("CLASSIFIER_MODEL_KIND must be decision or chat");
+  const modelDefaults = modelKind === "chat"
+    ? { baseUrl: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini" }
+    : { baseUrl: "https://openrouter.ai/api/alpha/decisions", model: "typesafe/jev-1.14" };
+  const modelBase = modelBaseUrl ? url(modelBaseUrl, "CLASSIFIER_MODEL_BASE_URL").href.replace(/\/$/, "") : modelDefaults.baseUrl;
   const modelClassifier = modelBaseUrl || modelApiKey
     ? {
-      baseUrl: url(modelBaseUrl || "https://openrouter.ai/api/v1", "CLASSIFIER_MODEL_BASE_URL").href.replace(/\/$/, ""),
+      kind: modelKind,
+      // The URL requests go to: the decisions endpoint itself, or the chat API's completions.
+      endpoint: modelKind === "chat" ? `${modelBase}/chat/completions` : modelBase,
       apiKey: modelApiKey || null,
-      model: process.env.CLASSIFIER_MODEL || "openai/gpt-4o-mini",
+      model: process.env.CLASSIFIER_MODEL || modelDefaults.model,
       timeoutMs: Number(process.env.CLASSIFIER_MODEL_TIMEOUT_MS || 8000),
     }
     : null;

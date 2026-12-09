@@ -235,8 +235,8 @@ test('with the model turned on, a new item goes where the model says', async ({ 
   await expect(alice.page.locator(`[id="${targetId}"]`).getByText(item, { exact: true })).toBeVisible();
 
   const asked = await (await request.get('http://127.0.0.1:4175/last')).json();
-  expect(asked.messages[0].content).toContain('Zahnpasta gehört ins Modellziel.');
-  expect(asked.messages[1].content.endsWith(`Item: ${item}`)).toBe(true);
+  expect(asked.questions.category.instructions).toContain('Zahnpasta gehört ins Modellziel.');
+  expect(asked.state).toEqual({ item });
 
   // Leave the shared list as the other tests expect it.
   const reset = await request.patch('/api/lists/shared-list', {

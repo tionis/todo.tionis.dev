@@ -136,7 +136,7 @@ test("the Jev adapter asks one choice question with readable options and maps th
   const fakeFetch = (async (url: string, init: RequestInit) => {
     calls.push({ url, init });
     return new Response(JSON.stringify({
-      answers: { category: { choice: "Konserven & Trockenware", confidence: 0.91, probabilities: { "Konserven & Trockenware": 0.91, EDEKA: 0.09 } } },
+      answers: { category: { choice: "Konserven & Trockenware", confidence: 0.91, probabilities: { "Konserven & Trockenware": 0.91, "EDEKA / EDEKA": 0.09 } } },
       usage: { cost: 0.00002 },
     }), { status: 200 });
   }) as unknown as typeof fetch;

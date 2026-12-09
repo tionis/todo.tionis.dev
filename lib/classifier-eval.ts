@@ -16,8 +16,13 @@ import {
   type ClassificationSublist,
   type ClassificationTodo,
 } from "./classification";
-import { categoryDisplayPath, categoryLeafName, categoryParentPath } from "./categoryTree";
-import { MODEL_CLASSIFIER_INSTRUCTIONS, MODEL_CLASSIFIER_LIMITS, describeOption } from "../shared/model-classifier.mjs";
+import { categoryLeafName, categoryParentPath } from "./categoryTree";
+import {
+  MODEL_CLASSIFIER_INSTRUCTIONS,
+  MODEL_CLASSIFIER_LIMITS,
+  buildDecisionRequest,
+  decisionProbabilities,
+} from "../shared/model-classifier.mjs";
 
 // ---------------------------------------------------------------------------------------------
 // Input
@@ -435,20 +440,6 @@ export interface JevResponse {
   error?: unknown;
 }
 
-/** Option keys for Jev: readable category names, made unique; mapped back to category ids. */
-export function jevOptionKeys(categories: EvalCategory[]): Map<string, string> {
-  const keys = new Map<string, string>();
-  const used = new Set<string>();
-  for (const category of categories) {
-    const base = categoryDisplayPath(category).trim() || category.id;
-    let key = base;
-    for (let index = 2; used.has(key); index += 1) key = `${base} (${index})`;
-    used.add(key);
-    keys.set(key, category.id);
-  }
-  return keys;
-}
-
 /**
  * The categories as a model sees them: own name, parent path, keywords, and the items most
  * recently sorted into each (the same options the app sends, see lib/modelClassifier.ts).
@@ -479,21 +470,10 @@ export interface ModelOption {
   examples: string[];
 }
 
-/** The question's instructions: the shared ones, then the list's steering text if any (as in the chat prompt). */
-export function jevInstructions(instructions?: string): string {
-  const steering = instructions?.trim();
-  return steering ? `${JEV_INSTRUCTIONS}\n\nHow this household sorts:\n${steering}` : JEV_INSTRUCTIONS;
-}
-
+/** The Decisions API request, built as the backend builds it (shared/model-classifier.mjs). */
 export function buildJevRequest(text: string, context: EvalContext, model: string, instructions?: string): { request: JevRequest; keys: Map<string, string> } {
-  const keys = jevOptionKeys(context.categories);
-  const options = new Map(categoryOptions(context).map((option) => [option.id, option]));
-  const criteria: Record<string, string> = {};
-  for (const [key, categoryId] of keys) criteria[key] = describeOption(options.get(categoryId)!);
-  return {
-    request: { model, state: { item: text }, questions: { category: { type: "choice", instructions: jevInstructions(instructions), criteria } } },
-    keys,
-  };
+  const { keys, body } = buildDecisionRequest({ model, item: text, options: categoryOptions(context), instructions });
+  return { request: body as JevRequest, keys };
 }
 
 export interface JevOptions {
@@ -562,11 +542,10 @@ export function jevMethod(options: JevOptions, name = "jev"): EvalMethod & { sta
         stats.usdSpent += response.usage?.cost ?? response.meta?.usd_spent ?? 0;
         await options.cache?.set(request, response);
       }
-      const answer = response.answers?.category;
-      const categoryId = answer?.choice ? keys.get(answer.choice) : undefined;
-      if (!answer || !categoryId) return null;
-      const confidence = answer.confidence ?? answer.probabilities?.[answer.choice!] ?? 0;
-      return withThresholds({ categoryId, confidence }, thresholds);
+      const probabilities = decisionProbabilities(response, keys);
+      if (!probabilities) return null;
+      const [key, confidence] = [...probabilities].sort((a, b) => b[1] - a[1])[0];
+      return withThresholds({ categoryId: keys.get(key)!, confidence }, thresholds);
     },
   };
 }
