@@ -12,8 +12,6 @@ import {
   letterProbabilities,
 } from "../shared/model-classifier.mjs";
 
-export const MODEL_CACHE_TTL_MS = 30 * 86_400_000;
-
 // Sorting a new item with a model (POST /api/lists/:id/classify). The browser sends the item and
 // the list's categories as options (it has the document); the server adds the list's steering
 // text, asks the model configured by CLASSIFIER_MODEL_* (a decision model by default, or a chat
@@ -75,8 +73,10 @@ export function createRoutesClassifier(ctx) {
     });
     // The request names no ids, only descriptions: the cache holds answer keys, mapped per request.
     const key = crypto.createHash("sha256").update(JSON.stringify(modelRequest)).digest("hex");
-    const cached = database.prepare("SELECT probabilities FROM model_classifier_cache WHERE key = ? AND created_at > ?")
-      .get(key, Date.now() - MODEL_CACHE_TTL_MS);
+    // Kept indefinitely: the key covers everything the answer depends on, so it never goes stale.
+    // Unused entries pile up until a cleanup by last_used_at exists (TODO.md).
+    const cached = database.prepare("SELECT probabilities FROM model_classifier_cache WHERE key = ?").get(key);
+    if (cached) database.prepare("UPDATE model_classifier_cache SET last_used_at = ? WHERE key = ?").run(Date.now(), key);
     let byKey = cached ? JSON.parse(cached.probabilities) : null;
     if (!byKey) {
       // Only requests that reach the model count: a cached answer costs nothing.
@@ -94,8 +94,9 @@ export function createRoutesClassifier(ctx) {
       const probabilities = probabilitiesFrom(answer, keys);
       if (!probabilities) return fail(response, 503, "The model gave no usable answer");
       byKey = Object.fromEntries(probabilities);
-      database.prepare("INSERT OR REPLACE INTO model_classifier_cache (key, probabilities, created_at) VALUES (?, ?, ?)")
-        .run(key, JSON.stringify(byKey), Date.now());
+      const now = Date.now();
+      database.prepare("INSERT OR REPLACE INTO model_classifier_cache (key, probabilities, created_at, last_used_at) VALUES (?, ?, ?, ?)")
+        .run(key, JSON.stringify(byKey), now, now);
     }
     const probabilities = Object.fromEntries(Object.entries(byKey)
       .filter(([answerKey]) => keys.has(answerKey))

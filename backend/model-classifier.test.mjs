@@ -8,6 +8,7 @@ import {
   invalidClassifyRequest,
   letterProbabilities,
 } from "../shared/model-classifier.mjs";
+import { openDatabase } from "./database.mjs";
 import { addSession, addUser, freePort, startTestServer } from "./test-support.mjs";
 
 // A stand-in for OpenRouter. Decisions requests get a choice answer with a probability per
@@ -182,6 +183,23 @@ describe("POST /api/lists/:id/classify with a decision model (the default)", () 
     assert.equal(again.json.cached, true);
     assert.deepEqual(again.json.probabilities, first.json.probabilities);
     assert.equal(model.calls.length, 1);
+  });
+
+  test("cached answers are kept however old, and each use is recorded", async () => {
+    const database = openDatabase(server.directory);
+    try {
+      const longAgo = Date.now() - 60 * 86_400_000;
+      database.prepare("UPDATE model_classifier_cache SET created_at = ?, last_used_at = ?").run(longAgo, longAgo);
+      const before = model.calls.length;
+      const result = await server.api("owner-session", "POST", `/api/lists/${listId}/classify`, { item: "Äpfel", options });
+      assert.equal(result.json.cached, true);
+      assert.equal(model.calls.length, before);
+      const row = database.prepare("SELECT created_at, last_used_at FROM model_classifier_cache").get();
+      assert.equal(row.created_at, longAgo);
+      assert.ok(row.last_used_at > Date.now() - 60_000);
+    } finally {
+      database.close();
+    }
   });
 
   test("an answer with only the winner's confidence still counts", async () => {

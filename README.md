@@ -186,10 +186,11 @@ By default that is a decision model, TypeSafe's Jev through OpenRouter's Decisio
 `choice` question whose criteria are the categories, answered with a probability per category.
 With `CLASSIFIER_MODEL_KIND=chat` it is a chat model asked for one letter with log
 probabilities instead. Either way the server answers with a probability per category: 80 % or
-more sorts, 50 % or more is a suggestion. **Item texts, category names and recent items are sent to
-the configured model provider.** Answers are cached in SQLite for 30 days by request, requests
-that reach the model are limited to 60 per person per minute, and offline, after an error or
-after five seconds the local classifier sorts as before.
+more sorts, 50 % or more is a suggestion. **Item texts, category names and recent items are
+sent to the configured model provider.** Answers are cached in SQLite by request and kept, since
+the request covers everything an answer depends on (a cleanup of unused entries is in
+`TODO.md`); requests that reach the model are limited to 60 per person per minute, and offline,
+after an error or after five seconds the local classifier sorts as before.
 
 | Variable | Purpose |
 | --- | --- |

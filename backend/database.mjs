@@ -130,7 +130,8 @@ export function openDatabase(dataDir) {
       PRIMARY KEY (scope, key)
     );
     CREATE INDEX IF NOT EXISTS idempotency_records_created_at ON idempotency_records(created_at);
-    -- Chat model answers for sorting new items, by request hash (backend/routes-classifier.mjs).
+    -- Model answers for sorting new items, by request hash (backend/routes-classifier.mjs). Kept
+    -- until a cleanup exists (TODO.md); last_used_at says which ones are still read.
     CREATE TABLE IF NOT EXISTS model_classifier_cache (
       key TEXT PRIMARY KEY,
       probabilities TEXT NOT NULL,
@@ -147,6 +148,7 @@ export function openDatabase(dataDir) {
   ensureColumn(database, "users", "username TEXT");
   ensureColumn(database, "lists", "classifier_model INTEGER NOT NULL DEFAULT 0");
   ensureColumn(database, "lists", "classifier_instructions TEXT");
+  ensureColumn(database, "model_classifier_cache", "last_used_at INTEGER");
   ensureColumn(database, "users", "scim_external_id TEXT");
   ensureColumn(database, "users", "active INTEGER NOT NULL DEFAULT 1");
   ensureColumn(database, "users", "email_verified INTEGER NOT NULL DEFAULT 0");
