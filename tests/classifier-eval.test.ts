@@ -137,7 +137,7 @@ test("the Jev adapter asks one choice question with readable options and maps th
     calls.push({ url, init });
     return new Response(JSON.stringify({
       answers: { category: { choice: "Konserven & Trockenware", confidence: 0.91, probabilities: { "Konserven & Trockenware": 0.91, EDEKA: 0.09 } } },
-      meta: { usd_spent: 0.00002 },
+      usage: { cost: 0.00002 },
     }), { status: 200 });
   }) as unknown as typeof fetch;
   const jev = jevMethod({
@@ -152,7 +152,7 @@ test("the Jev adapter asks one choice question with readable options and maps th
   const first = await jev.predict("Kichererbsen", context);
   assert.deepEqual(first, { categoryId: "trocken", confidence: 0.91, auto: true, suggest: true });
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, "https://api.aimlapi.com/v1/decisions");
+  assert.equal(calls[0].url, "https://openrouter.ai/api/alpha/decisions");
   assert.equal((calls[0].init.headers as Record<string, string>).Authorization, "Bearer test-key");
   assert.deepEqual(JSON.parse(String(calls[0].init.body)), request);
 
@@ -161,10 +161,22 @@ test("the Jev adapter asks one choice question with readable options and maps th
   assert.equal(await jev.predict("Linsen", context), null, "the request cap holds");
   assert.deepEqual({ requests: jev.stats.requests, cached: jev.stats.cached, skipped: jev.stats.skipped }, { requests: 1, cached: 1, skipped: 1 });
 
+  assert.equal(jev.stats.usdSpent, 0.00002, "OpenRouter's usage.cost is counted");
+
   const fallback = jevFallbackMethod(jev);
   const known = await fallback.predict("Tahini", context);
   assert.equal(known?.categoryId, "trocken", "known items never reach Jev");
   assert.equal(calls.length, 1);
+});
+
+test("a list's steering text goes into the decision question after the shared instructions", () => {
+  const data = smallList();
+  const context = contextAt(data, labelEvents(data), new Date(day(20)).getTime());
+  const plain = buildJevRequest("Gouda", context, "m").request.questions.category.instructions;
+  const steered = buildJevRequest("Gouda", context, "m", "  Käse kommt ins Kühlregal.  ").request.questions.category.instructions;
+  assert.doesNotMatch(plain, /How this household sorts/);
+  assert.ok(steered.startsWith(plain));
+  assert.match(steered, /\n\nHow this household sorts:\nKäse kommt ins Kühlregal\.$/);
 });
 
 test("a category created after an event is not offered for it", () => {

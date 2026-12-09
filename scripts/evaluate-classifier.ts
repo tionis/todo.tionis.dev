@@ -11,9 +11,11 @@
 // disagrees with the label (or the label is untrusted) for a person to judge, and --verdicts
 // scores against a filled-in sheet (lib/classifier-eval-review.ts).
 //
-// `jev` and `jev-fallback` need AIMLAPI_KEY and send item texts and category names to AIMLAPI /
-// TypeSafe. JEV_MODEL picks the model (default typesafe/jev-1.14), JEV_BASE_URL another
-// endpoint (e.g. a local Laya server's /v1/systemone). Responses are cached in .cache/jev/.
+// `jev` and `jev-fallback` ask a decision model through OpenRouter's Decisions API with
+// OPENROUTER_API_KEY and send item texts and category names to it. JEV_MODEL picks the model
+// (default typesafe/jev-1.14; also e.g. liquid/d1.2, cloudflare/clef-flash), JEV_BASE_URL another
+// endpoint with JEV_API_KEY (AIMLAPI, or a local Laya server's /v1/systemone). --instructions
+// applies to them too. Responses are cached in .cache/jev/.
 //
 // `llm`, `embed` and their `-fallback` variants use OpenAI-compatible APIs (lib/classifier-eval-models.ts):
 // OpenRouter with OPENROUTER_API_KEY by default, or a local server via LLM_BASE_URL / EMBED_BASE_URL
@@ -104,11 +106,13 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   const data = parseExport(JSON.parse(await readFile(args.file, "utf8")));
   const wantsJev = args.methods.some((name) => name === "jev" || name === "jev-fallback");
-  const apiKey = process.env.AIMLAPI_KEY;
+  const apiKey = process.env.JEV_API_KEY || (process.env.JEV_BASE_URL ? process.env.AIMLAPI_KEY : process.env.OPENROUTER_API_KEY);
   if (wantsJev && !apiKey) {
-    console.error("AIMLAPI_KEY is not set: leaving out jev and jev-fallback.");
+    console.error("No key for the decision model (OPENROUTER_API_KEY, or JEV_API_KEY with JEV_BASE_URL): leaving out jev and jev-fallback.");
     args.methods = args.methods.filter((name) => name !== "jev" && name !== "jev-fallback");
   }
+  // Steering text for the models, like a list owner's notes on how the household sorts.
+  const instructions = args.instructions ? await readFile(args.instructions, "utf8") : undefined;
   const jev = apiKey && wantsJev
     ? jevMethod({
       apiKey,
@@ -116,11 +120,10 @@ async function main() {
       model: process.env.JEV_MODEL || undefined,
       cache: diskCache(path.resolve(".cache/jev")),
       maxRequests: args.maxRequests,
+      instructions,
     })
     : undefined;
   const env = process.env;
-  // Steering text for the chat model, like a list owner's notes on how the household sorts.
-  const instructions = args.instructions ? await readFile(args.instructions, "utf8") : undefined;
   const modelOptions = (kind: "llm" | "embed") => {
     const baseUrl = (kind === "llm" ? env.LLM_BASE_URL : env.EMBED_BASE_URL) || OPENROUTER;
     const apiKey = (kind === "llm" ? env.LLM_API_KEY : env.EMBED_API_KEY) || (baseUrl === OPENROUTER ? env.OPENROUTER_API_KEY : undefined);
@@ -219,7 +222,7 @@ async function main() {
 
   if (jev) {
     const { requests, cached, skipped, failed, usdSpent } = jev.stats;
-    console.log(`\nJev: ${requests} requests, ${cached} from cache, ${skipped} skipped (--max-requests), ${failed} failed, $${usdSpent.toFixed(5)} spent.`);
+    console.log(`\nDecision model (${process.env.JEV_MODEL || "typesafe/jev-1.14"}): ${requests} requests, ${cached} from cache, ${skipped} skipped (--max-requests), ${failed} failed, $${usdSpent.toFixed(5)} spent.`);
     if (skipped || failed) console.log(`Warning: Jev abstained on ${skipped + failed} events it never saw, so its numbers are incomplete; raise --max-requests or limit --max-events.`);
   }
   printStats(`LLM (${modelOptions("llm").model})`, models.llm?.stats);

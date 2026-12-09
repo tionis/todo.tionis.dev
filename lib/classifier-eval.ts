@@ -415,7 +415,7 @@ function withThresholds(prediction: { categoryId: string; confidence: number }, 
   return { ...prediction, auto, suggest: auto || prediction.confidence >= thresholds.suggest };
 }
 
-// --- Jev (TypeSafe's decision model, through AIMLAPI) ------------------------------------------
+// --- Decision models (TypeSafe Jev and others, through OpenRouter's Decisions API) -----------
 
 export const DEFAULT_JEV_THRESHOLDS: Thresholds = { auto: 0.8, suggest: 0.5 };
 
@@ -428,8 +428,10 @@ export interface JevRequest {
 }
 
 export interface JevResponse {
-  answers?: { category?: { choice?: string; confidence?: number; probabilities?: Record<string, number> } };
+  answers?: { category?: { type?: string; choice?: string; confidence?: number; probabilities?: Record<string, number> } };
+  /** AIMLAPI reports the cost here, OpenRouter in `usage.cost`. */
   meta?: { usd_spent?: number; credits_used?: number; duration_ms?: number };
+  usage?: { cost?: number };
   error?: unknown;
 }
 
@@ -477,13 +479,19 @@ export interface ModelOption {
   examples: string[];
 }
 
-export function buildJevRequest(text: string, context: EvalContext, model: string): { request: JevRequest; keys: Map<string, string> } {
+/** The question's instructions: the shared ones, then the list's steering text if any (as in the chat prompt). */
+export function jevInstructions(instructions?: string): string {
+  const steering = instructions?.trim();
+  return steering ? `${JEV_INSTRUCTIONS}\n\nHow this household sorts:\n${steering}` : JEV_INSTRUCTIONS;
+}
+
+export function buildJevRequest(text: string, context: EvalContext, model: string, instructions?: string): { request: JevRequest; keys: Map<string, string> } {
   const keys = jevOptionKeys(context.categories);
   const options = new Map(categoryOptions(context).map((option) => [option.id, option]));
   const criteria: Record<string, string> = {};
   for (const [key, categoryId] of keys) criteria[key] = describeOption(options.get(categoryId)!);
   return {
-    request: { model, state: { item: text }, questions: { category: { type: "choice", instructions: JEV_INSTRUCTIONS, criteria } } },
+    request: { model, state: { item: text }, questions: { category: { type: "choice", instructions: jevInstructions(instructions), criteria } } },
     keys,
   };
 }
@@ -497,6 +505,8 @@ export interface JevOptions {
   /** Looks up and stores responses by request (the CLI keeps them on disk). */
   cache?: { get(request: JevRequest): Promise<JevResponse | undefined>; set(request: JevRequest, response: JevResponse): Promise<void> };
   maxRequests?: number;
+  /** Steering text from the list's owner, added to the question's instructions. */
+  instructions?: string;
 }
 
 export interface JevStats {
@@ -507,7 +517,8 @@ export interface JevStats {
   usdSpent: number;
 }
 
-export const JEV_DEFAULT_URL = "https://api.aimlapi.com/v1/decisions";
+// OpenRouter's Decisions API; AIMLAPI (https://api.aimlapi.com/v1/decisions) takes the same requests.
+export const JEV_DEFAULT_URL = "https://openrouter.ai/api/alpha/decisions";
 export const JEV_DEFAULT_MODEL = "typesafe/jev-1.14";
 
 export function jevMethod(options: JevOptions, name = "jev"): EvalMethod & { stats: JevStats } {
@@ -521,7 +532,7 @@ export function jevMethod(options: JevOptions, name = "jev"): EvalMethod & { sta
     stats,
     async predict(text, context) {
       if (context.categories.length < 2) return null;
-      const { request, keys } = buildJevRequest(text, context, options.model ?? JEV_DEFAULT_MODEL);
+      const { request, keys } = buildJevRequest(text, context, options.model ?? JEV_DEFAULT_MODEL, options.instructions);
       let response = await options.cache?.get(request);
       if (response) stats.cached += 1;
       else {
@@ -548,7 +559,7 @@ export function jevMethod(options: JevOptions, name = "jev"): EvalMethod & { sta
           if (stats.failed <= 3) console.error(String(error));
           return null;
         }
-        stats.usdSpent += response.meta?.usd_spent ?? 0;
+        stats.usdSpent += response.usage?.cost ?? response.meta?.usd_spent ?? 0;
         await options.cache?.set(request, response);
       }
       const answer = response.answers?.category;

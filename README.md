@@ -261,10 +261,12 @@ label stands, `ok`, a category name or unique prefix, `A | B` for either, `skip`
 against it with `--verdicts sheet.csv` (`lib/classifier-eval-review.ts`). Name such sheets
 `smart-todos-review*.csv`; git ignores them, as they contain the list's items.
 
-`jev` calls TypeSafe's Jev decision model through AIMLAPI and therefore **sends item texts and
-category names to AIMLAPI/TypeSafe**. It needs `AIMLAPI_KEY`; `JEV_MODEL` (default
-`typesafe/jev-1.14`) and `JEV_BASE_URL` (e.g. a local Laya server's `/v1/systemone`) are
-optional. Requests run one at a time, are capped by `--max-requests` (default 300) and cached
+`jev` asks a decision model through OpenRouter's Decisions API (`/api/alpha/decisions`) and
+therefore **sends item texts and category names to OpenRouter and the model's provider**. It
+needs `OPENROUTER_API_KEY`; `JEV_MODEL` picks the model (default `typesafe/jev-1.14`; also e.g.
+`liquid/d1.2`, `cloudflare/clef-flash`), and `JEV_BASE_URL` with `JEV_API_KEY` another endpoint
+taking the same requests (AIMLAPI, a local Laya server's `/v1/systemone`). `--instructions`
+adds the steering text to the question. Requests run one at a time, are capped by `--max-requests` (default 300) and cached
 in `.cache/jev/`. This is evaluation only; the app itself only calls a model as described in
 "Sorting with a language model".
 
