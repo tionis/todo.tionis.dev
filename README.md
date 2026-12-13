@@ -204,6 +204,9 @@ On the household's list (November/December 2026), with steering text, `gpt-4o-mi
 93.6 % of the time and Jev 92.7 %, against 89.0 % for the local classifier; on items never seen
 before both got 15 of 16, the local classifier 7. At 80 % Jev auto-sorted fewer items (171
 against 201) but made fewer mistakes doing so (6 against 13), at about a third of the cost.
+Without steering, Jev got 88.6 % and Cloudflare's Clef 2 (`cloudflare/clef-2`, December 2026)
+86.3 %, at about four times Jev's cost; Clef 2 auto-sorted 156 items at 80 % with 7 mistakes
+but gave no answer for 19, and the older `cloudflare/clef-flash` got 71.2 %.
 Small local models were much worse (see "Classifier evaluation"). A chat model without log
 probabilities only ever suggests.
 
@@ -271,7 +274,7 @@ against it with `--verdicts sheet.csv` (`lib/classifier-eval-review.ts`). Name s
 `jev` asks a decision model through OpenRouter's Decisions API (`/api/alpha/decisions`) and
 therefore **sends item texts and category names to OpenRouter and the model's provider**. It
 needs `OPENROUTER_API_KEY`; `JEV_MODEL` picks the model (default `typesafe/jev-1.14`; also e.g.
-`liquid/d1.2`, `cloudflare/clef-flash`), and `JEV_BASE_URL` with `JEV_API_KEY` another endpoint
+`liquid/d1.2`, `cloudflare/clef-2`), and `JEV_BASE_URL` with `JEV_API_KEY` another endpoint
 taking the same requests (AIMLAPI, a local Laya server's `/v1/systemone`). `--instructions`
 adds the steering text to the question. Requests run one at a time, are capped by `--max-requests` (default 300) and cached
 in `.cache/jev/`. This is evaluation only; the app itself only calls a model as described in

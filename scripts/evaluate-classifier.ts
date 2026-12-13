@@ -13,7 +13,7 @@
 //
 // `jev` and `jev-fallback` ask a decision model through OpenRouter's Decisions API with
 // OPENROUTER_API_KEY and send item texts and category names to it. JEV_MODEL picks the model
-// (default typesafe/jev-1.14; also e.g. liquid/d1.2, cloudflare/clef-flash), JEV_BASE_URL another
+// (default typesafe/jev-1.14; also e.g. liquid/d1.2, cloudflare/clef-2), JEV_BASE_URL another
 // endpoint with JEV_API_KEY (AIMLAPI, or a local Laya server's /v1/systemone). --instructions
 // applies to them too. Responses are cached in .cache/jev/.
 //
