@@ -204,9 +204,11 @@ On the household's list (November/December 2026), with steering text, `gpt-4o-mi
 93.6 % of the time and Jev 92.7 %, against 89.0 % for the local classifier; on items never seen
 before both got 15 of 16, the local classifier 7. At 80 % Jev auto-sorted fewer items (171
 against 201) but made fewer mistakes doing so (6 against 13), at about a third of the cost.
-Without steering, Jev got 88.6 % and Cloudflare's Clef 2 (`cloudflare/clef-2`, December 2026)
-86.3 %, at about four times Jev's cost; Clef 2 auto-sorted 156 items at 80 % with 7 mistakes
-but gave no answer for 19, and the older `cloudflare/clef-flash` got 71.2 %.
+With the household's own two-line steering text (December 2026), Cloudflare's Clef 2
+(`cloudflare/clef-2`) was right 90.4 % of the time and Jev 89.5 %; at 80 % Clef 2 auto-sorted
+fewer items (160 against 185) with fewer mistakes (4 against 10), but gave no answer for 14
+and cost about five times as much (still about $0.0002 per item). Without steering Jev got
+88.6 %, Clef 2 86.3 % and the older `cloudflare/clef-flash` 71.2 %.
 Small local models were much worse (see "Classifier evaluation"). A chat model without log
 probabilities only ever suggests.
 
